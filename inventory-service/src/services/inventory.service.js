@@ -249,7 +249,7 @@ async function recountScheduleAggregates(tx, scheduleId) {
 const getAvailability = async (scheduleId) => {
                      //booking service ke inventoryClient.js ke andar is service ko call krte smay we passed scheduleId so here we have stored that scheduleId in scheduleId variable
 
-     //jo scheduleId hmne recieve kri hai we will store all the data that we have correspoonding to the recieved scheduleId in scheduleInventory table
+     //jo scheduleId hmne recieve kri hai we will check weather ki is scheduleId ke corresponding data hmari scheduleInvenory table me hai bhi ya nhi
      const schedule = await prisma.scheduleInventory.findUnique({ where: { scheduleId } });
      //incase we did not have any data corresponding to the recieved scheduleId in our scheduleInventory table
      if (!schedule) throw new NotFoundError('Schedule not found in inventory');
@@ -263,9 +263,9 @@ const getAvailability = async (scheduleId) => {
           departureDate: schedule.departureDate,
           status: schedule.status,
           totalSeats: schedule.totalSeats,
-          available: schedule.available,
-          locked: schedule.locked,
-          booked: schedule.booked,
+          available: schedule.available,        //total seats - booked seats - locked seats
+          locked: schedule.locked,              //no. of locked seats
+          booked: schedule.booked,              //no. of booked seats
      };
 };
 
@@ -344,10 +344,13 @@ const getSeats = async (scheduleId, filters = {}) => {
 
 // --- SEGMENT BOOKING: Added fromSeq/toSeq params for segment-aware locking ---
 
-
+                                                     //ye ttl hmm pass kr rhe hai so that req send krne ke itne time tk user seat booking complete na kr paye then hmm seats unlock kr ske
 const lockSeats = async (scheduleId, seatIds, userId, ttlSeconds, fromSeq, toSeq, idempotencyKey) => {            //is msethod ko we are calling in saga step 1 as we know saga step 1 me hme seats ko locck krna hai
      //so during saga step 1 booking service sends http post req to inventory service seats ko lock krne ke lie at that time ye lockSeats wala method call hota hai
-     //go to timestamp 12 hour 50 minute for better understanding
+     //go to timestamp 12 hour 50 minute to for better understanding
+                     //THREEE MAIN THINGS THAT WE NEED TO KNOW BEFORE IMPLEMENTING lockSeats are--->1->complete booking
+                                                                                                  //2->segment booking
+                                                                                                  //3->overlapping booking
 
      const ttl = Math.min(Math.max(ttlSeconds || config.LOCK_TTL_SECONDS, 60), 600);      //ye batayega ki hme seatInventory table me seat ka status Locked kitne time tak rkhna hai
      const lockExpiresAt = new Date(Date.now() + ttl * 1000);                //ttl batati hai ki kitne time baad lock expire hoga whearaas lockExpiresAt give us exact time jis time pr ye lock expire ho jayega
@@ -364,9 +367,10 @@ const lockSeats = async (scheduleId, seatIds, userId, ttlSeconds, fromSeq, toSeq
                if (schedule.status !== 'ACTIVE') throw new BadRequestError('Schedule is not active');
 
                //ab hamara next kaam hai seatInventory table me lock apply karna on seats jinki hme seatId's mili hai from booking service(jb booking service ne post req bheji to inventory service indicating ki in seatId's ke corresponding seats pr lock apply krddo)
+               //in saari seats jinme hmm lock laga rhe hain un saari seats ke lie we have row in seatsInventory table aur un rows pr hi hme lock lagana hai
                const seats = await tx.$queryRaw`
                     SELECT id, "seatId", "seatNumber", status, "lockedBy"
-                    FROM seat_inventories
+                    FROM seat_inventories               
                     WHERE "scheduleId" = ${scheduleId}
                     AND "seatId" = ANY(${seatIds}::text[])
                     FOR UPDATE NOWAIT          
@@ -383,6 +387,7 @@ const lockSeats = async (scheduleId, seatIds, userId, ttlSeconds, fromSeq, toSeq
                     const missing = seatIds.filter(id => !foundIds.has(id));      //isse jinpr hmm lock nhilaga paye vo mil jayegi(basicallly seatId-fooundId)
                     throw new NotFoundError(`Seats not found: ${missing.join(', ')}`);
                }
+               //yha tak hmara seatInventory table ka kaam hogya
 
                // --- SEGMENT BOOKING: Check segment-level availability instead of full-journey ---
                //fromSeq->station from which user wants to start their journey
@@ -401,7 +406,7 @@ const lockSeats = async (scheduleId, seatIds, userId, ttlSeconds, fromSeq, toSeq
                          AND "fromSeq" < ${toSeq}
                          AND "toSeq" > ${fromSeq}
                          FOR UPDATE NOWAIT
-                    `;  //agar hme overlapping segment lock mila hai to iska mtlb hai ki jis segment ke lie user seat book krna chah rha hai us segment pr phle se hi present hai
+                    `;  //agar hme overlapping segment lock mila hai to iska mtlb hai ki jis segment ke lie user seat book krna chah rha hai us segment pr lock phle se hi present hai
 
                     if (overlapping.length > 0) {       
                          const blockedIds = [...new Set(overlapping.map(r => r.seatId))];      //is blockedIds me store hogi un ssari seats ki id jinko hmm lock nhi kr skte
@@ -412,13 +417,14 @@ const lockSeats = async (scheduleId, seatIds, userId, ttlSeconds, fromSeq, toSeq
                     }
 
                     //incase we didnot encounter any overlapping we move forward to lock the seats 
-                    // Create segment lock rows for the requested segment
-                    for (const seat of seats) {  
+                    // Create entry of segment lock rows for the requested segment in seatSegmentLock table-->see timestamp 13:44:49 jaisi entries
+                    for (const seat of seats) {         //ek ek krkr har seat ke lie hmm segmentSeatsLock ki ntry create kr rhe hain
+
                          //yha pr we are traversing on the seats jinpr hmne seatInventory table me lock lagaya tha         
                          await tx.seatSegmentLock.create({           //next kaam hai seatSegmentLock table me entry create krna
                               data: {
                                    scheduleId,
-                                   seatId: seat.seatId,
+                                   seatId: seat.seatId,           //kis seatId ke lie segment lock laga rhe ho
                                    fromSeq,         //ye fromSeq and toSeq bata rhe hai ki kis segment ke lie lock apply kara hai
                                    toSeq,
                                    status: 'LOCKED',
@@ -427,10 +433,12 @@ const lockSeats = async (scheduleId, seatIds, userId, ttlSeconds, fromSeq, toSeq
                                    lockExpiresAt,
                               },
                          });
-                    }           //go to timestampt 13:46:35
-                                //agla kaam hai to update the status of seat in seatInventory table(hmne phle lock krdi thi seat upr but status change nhi kara tha) and schedukeInventort able(jisme hmm ye store krte hai ki kitni seats available hai/locked hain) ko me data update krna
+                    }           //go to timestampt 13:46:35-->WE SEE COUNTER DRIFT PROBLEM ----> why scheduleInvenory me available/lockedd/booked ki value  ke lie hme arithmatic operation nhi perform krne chahiye
+                                //solution of this counter drift problem is ki hmm seatInventory table ko row wise read krle
+                                //so agla kaam hai to update the status of seat in seatInventory table(hmne phle lock krdi thi seat upr but status change nhi kara tha) and scheduleInventory table(jisme hmm ye store krte hai ki kitni seats available hai/locked hain) ko me data update krna-->is neeche wale else blcok ke baad kara hai
 
-               } else {
+               } else {               //upr wala if block tha jb user ne from aur to station dia ho tab kaise hmm segmentSeatLock table me kaise entry karenge
+                    //ab ye else blcol hai full journey ke lie sseatSegmentLock table me entry krne ke lie
                     // Fallback: full-journey lock (no segment) — all seats must be AVAILABLE
                     const unavailable = seats.filter(s => s.status !== 'AVAILABLE');         //ye aisi seats hai jinka koi na koi segment phle se booked hai hence cant be booked for full journey
                     if (unavailable.length > 0) {       //jo seats useer ne book krne ki req kri hai maan lo seatId 1,5,7 ab in 1,5,7 me se kisi seat ka status other than AVAILABLE hua to we cant move further and need to throw error
@@ -456,8 +464,9 @@ const lockSeats = async (scheduleId, seatIds, userId, ttlSeconds, fromSeq, toSeq
                     `;
 
                     // Recompute each seat's summary status from its segment locks
-                    //we need to update seat ka status in seatInventory table-->to do so we are using recomputeSegmentSeatStatuses methos
+                    //we need to update seat ka status in seatInventory(locked/booked) table-->to do so we are using recomputeSegmentSeatStatuses method
                     const affectedSeatIds = seats.map(s => s.seatId);
+                          //YE METHOD HAI JO HMARI SEATiNVENTORY TABLE ME SEAT KE STATUS KO UPDATE KRTA HAI KAISE KRTA HAI YE UPR HI  timestampt 13:46:35 me explained hai
                     await recomputeSegmentSeatStatuses(tx, scheduleId, affectedSeatIds);
 
                     //NEXT kaam hai scheduleInventory table me entries(AVAILABLE/LOCKED/BOOKED) ko update karna
@@ -482,6 +491,10 @@ const lockSeats = async (scheduleId, seatIds, userId, ttlSeconds, fromSeq, toSeq
                }
 
                //UPAR hmne segment locking ke lie logic likha ab neeche hmm full journey booking ke lie logic add krenge
+               //upr jo step 1 likha tha which puts lock on seats in seatInventory table is common for this too but jo step 1 ke neeche do if(fromSeq && toSeq) wale blocks hain vo legacy booking ke lie nhi chlege sep 1 ke baad seedhe control yha par ayega
+               //to legacy booking ke lie bhi first step complete ho gya hai aur ab hme 2 steps perform krne hai 
+                                    //1->seatInventory me seat ka status update krna hai
+                                    //2->scheduleInventory me entrie koo update krna hai 
                // Full-journey: unconditional lock (original fast path)
                //full journey ke lie hmm directly arithmatically seatInvenory table me changes kr skte hain we dont need to do write query which does this like we did above for segment booking--->coz ek seat ek single user ko hi assign hogi
                const seatPkIds = seats.map(s => s.id);
@@ -541,7 +554,7 @@ const lockSeats = async (scheduleId, seatIds, userId, ttlSeconds, fromSeq, toSeq
      }
 
      return result;
-};
+};                                          
 
 
 // --- SEGMENT BOOKING: Added fromSeq/toSeq params for segment-aware unlocking ---
@@ -659,9 +672,18 @@ const unlockSeats = async (scheduleId, seatIds, userId, fromSeq, toSeq, idempote
 };
 
 // --- SEGMENT BOOKING: Added fromSeq/toSeq params for segment-aware confirmation ---
+//ye confirmSeats method saga step 3 me call hoga
+//bookin service sends http req to inventory service and then inventory service and then this method will be called
 const confirmSeats = async (scheduleId, seatIds, userId, bookingId, fromSeq, toSeq, idempotencyKey) => {
+     //IS confirmSeats method ka kaam hoga locked status ko booked mark karna in seatSegmentLock table
      const result = await withIdempotency(idempotencyKey, (eventKey) => retryTransaction(async () => {
           return prisma.$transaction(async (tx) => {
+               //WHY ARE WE AGAIN PUTTING LOCKS IN SEATINVNETORY TABLE HMNE TO lockSeats WALE METHOD KE PHLE STEP ME HI LOCK LAGAYA THA IN SEATINVENTORY TABLE-->Firstly go to timestamp 14:37:00 to understand acche se ki actually me lockSeats wala method kr kya rha hai
+                                   //YE LOCKSEATS WALE METHOD KA MAIN KAAM HAI ----> INVENTORY SERVICE ME SEATS KO LOCK KRNA MTLB
+                                                                                //1->SEATINVENTORY TABLE ME GIVEN SEAT KA STATUS LOCKED KRNA HAI
+
+
+               //yha pr hmm seatInventory ke in seats pr lock laga rhe hai so that we can use for update no wait so that ek hi seat pr do transaction na perform ho jaye(multiple users ek row ko update na kr paye)                                                              //2->AUR SEATSEGMENTLOCKED TABLE ME SEAT KA STAUS LOCKED MARK KRNA HAI
                const seats = await tx.$queryRaw`
                     SELECT id, "seatId", "seatNumber", status, "lockedBy"
                     FROM seat_inventories
@@ -670,14 +692,17 @@ const confirmSeats = async (scheduleId, seatIds, userId, bookingId, fromSeq, toS
                     FOR UPDATE NOWAIT
                `;
 
+               //check ki kya hmne us saari seats pr lock laga dia hai jinpr we were supposed to put lock
                if (seats.length !== seatIds.length) {
                     throw new NotFoundError('One or more seats not found');
                }
 
                // --- SEGMENT BOOKING: Confirm segment locks if segment params provided ---
-               if (fromSeq && toSeq) {
-                    // Transition segment lock rows from LOCKED → BOOKED
-                    const updated = await tx.$executeRaw`
+               if (fromSeq && toSeq) {          //agar hme function call ke time pr fromSeq to toSeq mile hai iska mtlb hai hme segment locking krni hai-->to jo hamari seat kisi segment ke lie locked thi in seatSegmentLock table me hmm use booked mark krrenge
+                                                //aur since ye saga step 3 me call hoga to seconfd saga step me user ne payment bhi krdi hai
+
+                    // Transition segment lock rows from LOCKED → BOOKED-->ye neeceh given query seats ka status locked se booked krdegi
+                    const updated = await tx.$executeRaw`          
                          UPDATE seat_segment_locks
                          SET status = 'BOOKED', "bookingId" = ${bookingId},
                              "lockExpiresAt" = NULL,
@@ -690,22 +715,29 @@ const confirmSeats = async (scheduleId, seatIds, userId, bookingId, fromSeq, toS
                          AND status = 'LOCKED'
                     `;
 
-                    if (updated === 0) {
+                    if (updated === 0) {          //mtlb agar jin seats ka satus hmm LOCKED-->BOOKED krna tha in seatSegmentLocks table unme se ek bhi seat ka status successfully change nhi ho paya hai to we throw error
                          throw new ConflictError(
                               'Segment lock expired or not found. Please lock seats again.',
                               'LOCK_EXPIRED'
                          );
                     }
                } else {
+                    //complete journey confirmSeats ka logic
                     // Fallback: full-journey confirmation checks
-                    const notLocked = seats.filter(s => s.status !== 'LOCKED');
-                    if (notLocked.length > 0) {
+
+                    //legacy booking ke lie bhi pehla step segment booking se same hogi--->putting locks on given seats so tha we cann put FOR UPDATE NO WAIT
+
+                    //checking ki jin seats pr hmne lock lagaya unka status locked ke alwa to kch nhi hai
+                                    //ye seats contains data of those seats jinr hmne lock lagaya tha
+                    const notLocked = seats.filter(s => s.status !== 'LOCKED');          //sonotLocked me un seats ka data filter hojauyega jinka status locked nhi hai
+                    if (notLocked.length > 0) {        //agar ek bhi seat ka status other than locked hai then thow error
                          throw new ConflictError(
                               'Lock expired or seats not in LOCKED status. Please lock seats again.',
                               'LOCK_EXPIRED'
                          );
                     }
 
+                    //checking ki jo locked seats hai unke requested user ne hi lock kara tha and if not thorow error
                     const notOwnedByUser = seats.filter(s => s.lockedBy !== userId);
                     if (notOwnedByUser.length > 0) {
                          throw new ForbiddenError('Some seats are not locked by you');
@@ -713,13 +745,20 @@ const confirmSeats = async (scheduleId, seatIds, userId, bookingId, fromSeq, toS
                }
 
                // --- SEGMENT BOOKING: Recompute seat statuses after segment lock transition ---
-               if (fromSeq && toSeq) {
+               //agla kaam hai seatInventory table me seat ke status ko update krna aur scheduleInventory table ki entries(AVAILABLE/LOCKED/BOOKED) ko update krna
+               if (fromSeq && toSeq) {   
+                    //jin seats pr log lagaya hai map ka use krkr un seatId's ko affectedSeatId's me store krlo             
                     const affectedSeatIds = seats.map(s => s.seatId);
+                    //ye recomputeSegmentSeatStatuses hmne lockseats me bhi discuss kra tha ye seatInventory table me seat ke status ko recompute krta hai--->us perticular seat ki saari entri in seatSegmentLock ko utha lega aur unko read krega aur un entries me se kisi ek bhi segment ka status LOCKED hoga(koi ek bhi segment has status other than BOOKED) to seat ka status LOCKED hi rhega aur agar saare segmets ka status booked hai to seatINventory table me us seat ka status LOCKED se BOOKED HO JAYEGA
                     await recomputeSegmentSeatStatuses(tx, scheduleId, affectedSeatIds);
+
+                    //ab agla kaam hai scheduleInventory me AVAILABLE/LCOKED/BOOKED ki entries ko update krna
                     const counts = await recountScheduleAggregates(tx, scheduleId);
 
+                    //given scheddule id ke corresponding data ko nikal lebbnge from scheduleInventory table
                     const schedule = await tx.scheduleInventory.findUnique({ where: { scheduleId } });
 
+                    //we retturn all details
                     const segmentResult = {
                          scheduleId,
                          trainId: schedule.trainId,
@@ -738,6 +777,7 @@ const confirmSeats = async (scheduleId, seatIds, userId, bookingId, fromSeq, toS
                }
 
                // Full-journey: unconditional confirm (original fast path)
+               //YE HMARA LEGACY BOOKING KE LIE seatInventory TABLE ME STATUS UPDATE KRNE KA CODE HAI
                const seatPkIds = seats.map(s => s.id);
                await tx.$executeRaw`
                     UPDATE seat_inventories
@@ -749,6 +789,7 @@ const confirmSeats = async (scheduleId, seatIds, userId, bookingId, fromSeq, toS
 
                const schedule = await tx.scheduleInventory.findUnique({ where: { scheduleId } });
 
+               //scheduleInventory me enrtries ko update krna hai-->yha pr legacy booking ke case me hmm directly kr skte hai kyuki ek seat ek hi user ke dwara booki kri jaa skti hai
                await tx.$executeRaw`
                     UPDATE schedule_inventories
                     SET locked = locked - ${seats.length},
@@ -758,6 +799,7 @@ const confirmSeats = async (scheduleId, seatIds, userId, bookingId, fromSeq, toS
                     WHERE "scheduleId" = ${scheduleId}
                `;
 
+               //returniing data incase of legacy booking
                const fullJourneyResult = {
                     scheduleId,
                     trainId: schedule.trainId,
@@ -769,7 +811,7 @@ const confirmSeats = async (scheduleId, seatIds, userId, bookingId, fromSeq, toS
                     })),
                     counts: {
                          available: schedule.available,
-                         locked: schedule.locked - seats.length,
+                         locked: schedule.locked - seats.length, 
                          booked: schedule.booked + seats.length,
                     },
                };
@@ -780,6 +822,7 @@ const confirmSeats = async (scheduleId, seatIds, userId, bookingId, fromSeq, toS
           }, { timeout: 10000 });
      }));
 
+     //publishing event in kafka so that we can manage consistency between inventory Service and seatch Service
      try {
           await inventoryProducer.publishSeatAvailabilityUpdated(
                result.scheduleId, result.trainId,
@@ -790,30 +833,43 @@ const confirmSeats = async (scheduleId, seatIds, userId, bookingId, fromSeq, toS
      }
 
      return result;
+     //saga step 3 completed
 };
 
+//starts at timestamp 15:12:25
 const cancelBooking = async (scheduleId, bookingId, userId, idempotencyKey) => {
      const result = await withIdempotency(idempotencyKey, (eventKey) => retryTransaction(async () => {
+                                                                      //just like all the function we have done before we wrap our function around retrytransacion
           return prisma.$transaction(async (tx) => {
                // --- SEGMENT BOOKING: Check segment locks FIRST ---
-               // For segment bookings, seat_inventories.bookingId is not set
-               // (only seat_segment_locks has the bookingId), so we must check here first.
+               //user ne click kara confirmed booking par(ek booking me multiple seats bookedd hoskti hai) pr click kara aur phir cancle krdia--->to cancle krne pr hmm booked seats ka status change karna hai to available again
+               //go to timestamp 15 hour 14 min 25 sec
+
+               //jis booking ko cancle kara hai us booking ki jo bi BOOKED status ki seats hai unko le aao insegmentLocks table me
                const segmentLocks = await tx.seatSegmentLock.findMany({
                     where: { scheduleId, bookingId, status: 'BOOKED' },
                });
 
+               //we have aal the seats that we need to cancle booking for on segmentLocks varaible
                if (segmentLocks.length > 0) {
+                    //hmm neeche likhi hui query ko use kr rhe hain to delete in seats ki entry from segmentseatlock table where status is booked
                     await tx.$executeRaw`
                          DELETE FROM seat_segment_locks
                          WHERE "scheduleId" = ${scheduleId}
                          AND "bookingId" = ${bookingId}
                     `;
 
-                    // Recompute seat statuses + aggregates from actual segment lock state
+                    //ab hamare agle 2 kaam hain
+                              //1->seatInventory table me seat ka status update karna hai
+                              //2->scheduleInventtory table ki entries ko update krna hai
                     const affectedSeatIds = [...new Set(segmentLocks.map(l => l.seatId))];
+                    //seatsInventory table me seat ki entry ko update karna hai
                     await recomputeSegmentSeatStatuses(tx, scheduleId, affectedSeatIds);
+                    //scheduleInventory table me entries(AVAILABLE/LOCKED/BOOKED) ko update karna hai
                     const counts = await recountScheduleAggregates(tx, scheduleId);
 
+                    //hme neeche trainId return krrni hai for that we need to have data corresponding to our scheduleId 
+                    //so here we are saving data corresponding to schedduleId in our schedule varaible
                     const schedule = await tx.scheduleInventory.findUnique({ where: { scheduleId } });
 
                     const segmentResult = {
@@ -831,6 +887,9 @@ const cancelBooking = async (scheduleId, bookingId, userId, idempotencyKey) => {
                // --- END SEGMENT BOOKING ---
 
                // Fallback: full-journey cancel (no segment locks found)
+               //yha pr controle aya to iska mtlb hai we are dealing witth legacy booking
+
+               //we find out for our bookingId jin jin seats ka staus boooked hai in seatInventory table
                const seats = await tx.$queryRaw`
                     SELECT id, "seatId", "seatNumber", status, "lockedBy"
                     FROM seat_inventories
@@ -844,6 +903,7 @@ const cancelBooking = async (scheduleId, bookingId, userId, idempotencyKey) => {
                     throw new NotFoundError('No booked seats found for this booking');
                }
 
+               //agla kaam hai seatInventory table me in seats ka status BOOKED se AVAILABLE mark karna 
                const seatPkIds = seats.map(s => s.id);
                await tx.$executeRaw`
                     UPDATE seat_inventories
@@ -854,7 +914,7 @@ const cancelBooking = async (scheduleId, bookingId, userId, idempotencyKey) => {
                `;
 
                const schedule = await tx.scheduleInventory.findUnique({ where: { scheduleId } });
-
+               //agla kaam hai scheduleInventory table me AVAILABLE/BOOKED ka status update krne kaa
                await tx.$executeRaw`
                     UPDATE schedule_inventories
                     SET available = available + ${seats.length},
@@ -864,6 +924,7 @@ const cancelBooking = async (scheduleId, bookingId, userId, idempotencyKey) => {
                     WHERE "scheduleId" = ${scheduleId}
                `;
 
+               //return necessary details with updated datta
                const fullJourneyResult = {
                     scheduleId,
                     trainId: schedule.trainId,

@@ -1,3 +1,5 @@
+//THE FUNCTIONS IN THIS FILE(THIS FILE) IS ACTING AS BRIDGE BETWEEN BOOKING AND PAYMENT SERVICE 
+            //COZ IN SOOME WAY PAYMEN IS ALSO PART OF BOOKING SO THATS WHY PAYMENT KI JO BHI METHODS HAIN VO BOOKING SERVICE SE HI CALL HONGI
 //if we need to send req to inventtory service from booking service then we send it via inventoryClient.js like we use paymentCLient.js to send http req from booking service to inventory service
 const axios = require('axios');
 const { config } = require('../config');

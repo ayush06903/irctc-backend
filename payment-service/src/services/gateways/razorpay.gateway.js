@@ -3,6 +3,8 @@ const crypto = require('crypto');
 const BaseGateway = require('./base.gateway');
 const logger = require('../../config/logger');
 
+     //WE CAN SEE KI RazorpayGateway basegateway abstract class ko inherit kr rha hai so bsegateway me declared saare methods ko razorpay gateway can define in its own way
+     //can go to 15 hour 57 min for understandin why we create abstract class in basegateway.js
 class RazorpayGateway extends BaseGateway {
      constructor(keyId, keySecret, webhookSecret) {
           super('razorpay');
@@ -16,10 +18,12 @@ class RazorpayGateway extends BaseGateway {
      }
 
      async createOrder(amount, currency, receipt, notes = {}) {
+          //since razorpay ko currency smallest unit me chahiye hoti hai
           const amountInPaise = Math.round(amount * 100);
 
           let order;
           try {
+                             //ye method hmare razorpay payment gateway me order create krdegi
                order = await this.client.orders.create({
                     amount: amountInPaise,
                     currency,
@@ -46,8 +50,8 @@ class RazorpayGateway extends BaseGateway {
      }
 
      verifyPaymentSignature(orderId, paymentId, signature) {
-          const body = `${orderId}|${paymentId}`;
-          const expectedSignature = crypto
+          const body = `${orderId}|${paymentId}`;         //razorpay signature ko isi format me create krta hai so we create our signature in same format so that we can match them
+          const expectedSignature = crypto          //ye hmari body ko signaure me convert krdega
                .createHmac('sha256', this.keySecret)
                .update(body)
                .digest('hex');
@@ -55,8 +59,12 @@ class RazorpayGateway extends BaseGateway {
           // timingSafeEqual throws RangeError when the buffers differ in length, which
           // an attacker-supplied short/malformed signature trivially causes. A failed
           // verification is a rejection, not a crash — mirror verifyWebhookSignature.
-          try {
-               return crypto.timingSafeEqual(
+          try {         //is try block me we are comparing dono signatures
+                        //jo hmne upr create kara usko aur signature jo razorpay ne provide kara
+
+                        //we use timingSafeEual and not === coz if we use === then when we compare 2 strings to attacker ye paa kr skta hai ki while comparing 2 strings kitni string match ho gyi to aisa krte krte attacker can reach upto correct signature
+                        //we prevent this if we use .timingSafeEqual
+               return crypto.timingSafeEqual(           //returns true if they both match
                     Buffer.from(expectedSignature, 'hex'),
                     Buffer.from(signature, 'hex')
                );

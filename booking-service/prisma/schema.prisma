@@ -89,6 +89,7 @@ model BookingSeat {
 }
 
 model Passenger {
+           //yha pr we will store passenger's details
   id        String   @id @default(uuid())
   bookingId String
   name      String
@@ -119,7 +120,7 @@ model SagaLog {              //jo bhi transaction ka record hoga usko store kren
   @@map("saga_logs")
 }
 
-model IdempotencyRecord {
+model IdempotencyRecord {            //ye table hai so tha hmm ek seat ke lie multiple payments process na krske so when ever we initiate a payment for a perticular booking then us smay hmm wha pr ek idempotency key generate krenge and store it in this table so that agar same idempotency key ke saath hmm new payment initiate krde to vo payment phir se naa process hojaye as new individual req
   id          String            @id @default(uuid())
   eventKey    String            @unique
   // IN_PROGRESS is written BEFORE the work starts, so a concurrent duplicate

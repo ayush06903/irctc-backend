@@ -88,21 +88,37 @@ const IDEMPOTENCY_CLAIM_TTL_MS = 2 * 60 * 1000;
  *          `claimed` — this caller now owns the key and must complete or release it.
  * @throws  {ConflictError} REQUEST_IN_PROGRESS — a live duplicate is mid-flight.
  */
-const claimIdempotency = async (key) => {
-     try {
+const claimIdempotency = async (key) => {              //is function ka main aim is to check khi aisa to nhi ki jo kafka se inventory service ne event subscribe kara hai vo event ek baar phle perform hochuka hai by inventory service and inventory service ne ek hi event ko multiple baar subscribe kar lia ho
+     try { 
+                  //so this entry will only be created if that perticular event key is already not present in idempotencyRecord table and if the event key we are dealing with already has enry in our db then it will automatically give error coz it will be trying to break our unique constraint of our event key column of our db
           await prisma.idempotencyRecord.create({
                data: { eventKey: key, status: 'IN_PROGRESS' },
+                                     //status in progress hai so hmm neeche check krenge ki khi is idempotency key ki entry phle se hi present to nhi hai agr hogi to is entry ko delete krdenge
           });
           return { claimed: true };
      } catch (error) {
           // P2002 = unique violation on eventKey. Anything else is a real failure.
+          //since prisma db ki event key column ko hmne unique set kara hoga db create krte smay to agar hmm already present idempotency key ki entry phr se krne ki try krenge to error aa jayega coz it is breaking unique constraint of eventkey column
           if (error.code !== 'P2002') throw error;
+                         //Prisma uses error code P2002 for a unique constraint violation.
      }
 
-     const existing = await prisma.idempotencyRecord.findUnique({ where: { eventKey: key } });
+     //ye tabhi chlega incase hamara catch block execute hua hoga coz i has no returbn statement
+     //agar try block me koi errror nhi aya hua hoga to ye neeche ka chlehga hi nhi coz try block me return statemnt hai 
+     const existing = await prisma.idempotencyRecord.findUnique({ where: { eventKey: key } });          //as we know ki agara catch block chla hai to uske 2 hi reasons ho skte hhai 1->duplicate entry ka case
+                                                                                                                                                                               //    2->koi random runtime error
+                                                                                                                                                                               //to agar hmm assume kre ki errror deuplicate wale case ka hai to what we need to do is to return data correspondding to that eventkey that is already present in our db
 
      if (!existing) {
           // Raced against a release between our insert and our read — safe to retry.
+                    /*Why could existing be null?
+
+                    Imagine this sequence:
+                    1. Request 1 tries to insert a record.
+                    2. Its insertion fails because the key already exists.
+                    3. Before Request 1 performs findUnique(), another process deletes/releases that record.
+                    4. Request 1 now finds nothing.
+                    Instead of assuming it can safely proceed, the function returns a conflict and asks the client to retry.*/ 
           throw new ConflictError(
                'Request is already being processed. Please retry.',
                'REQUEST_IN_PROGRESS'
@@ -110,13 +126,26 @@ const claimIdempotency = async (key) => {
      }
 
      if (existing.status === 'COMPLETED') {
+               /*Imagine:
+               1. Request 1 successfully books seat S45.
+               2. The booking response is stored in the idempotency record.
+               3. The user doesn't receive the response because of a network issue.
+               4. The user sends the same request again with booking-123.
+               The function finds:
+               eventKey	     status
+               booking-123	COMPLETED
+
+               Instead of executing the booking operation again, it returns the previously stored response. */
           logger.info(`Idempotent replay: ${key}`);
           return { replay: existing.response };
+                       //this is also called IDEMPOTENCY REPLAY.. The caller can send the saved response to the client without creating another booking. 
      }
 
-     const claimAgeMs = Date.now() - new Date(existing.updatedAt).getTime();
+     //ab aisa hoskta hai ki user ne ek seat ki booking ki req phli baar bheji to upr ka phla wal try block chla aur is seat ki booking ki entry create hogyi idempotencyRecord table me kri with staus:IN_PROGRESS aur ye booking ka business logic perrform krne se phle koi server errror aa gya to hmare idempotencyRecord table me to is eventKey ki entry padi reh jayegi but actual operation nhi perform hoga aur jb bhi user nyi req bhejega to hmara server return krega ki is eventKey ke corresponding booking data already present hai assuming ki agar idempotencyRecord table me kisi eventKey ke corresponding data present hai to it means ki boooking complete hogyi hai
+     const claimAgeMs = Date.now() - new Date(existing.updatedAt).getTime();      //yye batayega ki kitne time se ye record IN_PROGRESS state me pada hua hai in idempotencyRecord table
 
-     if (claimAgeMs < IDEMPOTENCY_CLAIM_TTL_MS) {
+     //if the claim is fresh then reject duplicate req
+     if (claimAgeMs < IDEMPOTENCY_CLAIM_TTL_MS) { 
           throw new ConflictError(
                'A request with this idempotencyKey is already in progress. Please retry shortly.',
                'REQUEST_IN_PROGRESS'
@@ -126,8 +155,10 @@ const claimIdempotency = async (key) => {
      // Abandoned claim — the owning process died mid-booking. Take it over, but only
      // if nobody else has touched the row since we read it (CAS on updatedAt), so two
      // simultaneous takeovers cannot both win.
+     
+     //so agar clainAgeMs bda hogya them idempotency key ke ttl se then we need to assume ki purai req crash hogyi and need to create new record in idempotencyRecord table
      const takeover = await prisma.idempotencyRecord.updateMany({
-          where: { eventKey: key, status: 'IN_PROGRESS', updatedAt: existing.updatedAt },
+          where: { eventKey: key, status: 'IN_PROGRESS', updatedAt: existing.updatedAt },      //Update this record only if it still has the exact state that I previously observed.  
           data: { status: 'IN_PROGRESS', processedAt: new Date() },
      });
 
@@ -176,6 +207,7 @@ const createBooking = async (userId, scheduleId, seatIds, passengers, idempotenc
           throw new BadRequestError('passengers (non-empty array) is required');
      }
      if (seatIds.length !== passengers.length) {
+          //meaning ki agar hmne 5 seat book kri hai to hme backend pr 5 passengers ka data send krna pdega otherwise throw error
           throw new BadRequestError('Number of seats must match number of passengers');
      }
      if (!idempotencyKey) {
@@ -231,7 +263,7 @@ const createBooking = async (userId, scheduleId, seatIds, passengers, idempotenc
                     throw new NotFoundError(`Seat ${seatId} not found in schedule`);
                }
                // --- SEGMENT BOOKING: Use segmentStatus when available for segment-aware validation ---
-               //har seat ke lie we will have status and segment status agar kisi sea ka segment status undefines hai to iska mtlbb hai vo seat poorin journey ke lie booked hai
+               //har seat ke lie we will have status and segment status agar kisi sea ka segment status undefines hai to iska mtlbb hai vo seat poori journey ke lie booked hai
                const isAvailable = (fromSeq && toSeq && seat.segmentStatus !== undefined)
                                                        //mtlb ye seat poori journey ke lie booked nhi hai 
                     ? seat.segmentStatus === 'AVAILABLE'//ye segmentStatus checks availablity of seat for the station that user has choosen(maan lo 1 o 7 station number hai and the user wants to book ticket from 2 to 5 station numbers so this will check weather the seat is empty for these stations)
@@ -254,15 +286,16 @@ const createBooking = async (userId, scheduleId, seatIds, passengers, idempotenc
                config.BOOKING_TTL_SECONDS,
                fromSeq,  // --- SEGMENT BOOKING: include in lock key
                toSeq     // --- SEGMENT BOOKING: include in lock key
-          );
+          );   //ye jo aquireSeatLocks wala method hai ye atomic process hai mtlb agar hmm 5 seats pr lock laga rhe hai to agar unme se kisi ek pr bhi lock naa lag paya to kisi bhi seat pr lock nhi lagega
 
-          if (!lockResult.acquired) {    //hmm lock isliye nhi lga paye coz kisi aur user ne use seat ki key ki entry redis me phle se exist krti hai(meaning koi aur user is already trying to book it and has put locck on seat)
+          if (!lockResult.acquired) {    //hmm lock isliye nhi lga paye coz kisi aur user ne jin seats ko hmm book krne ki koshish kr rhe hai unme se atleast kisi ek seat ki key ki entry redis me phle se exist krti hai(meaning atleast ek seat koi doosra user is already trying to book it and has put locck on that seat)
+                                         //and as we know ki aquireSeatLocks ek atomic function hai to agar koi ek bhi seat pr lock aquire nhi hua to false ayega lockResult me aur ye block run krega
                throw new ConflictError(
                     'One or more seats are being booked by another user. Please try again.',
                     'SEATS_LOCKED'
                );
           }
-          lockValue = lockResult.lockValue;
+          lockValue = lockResult.lockValue; //what is this line doing
 
           // 5. Create booking record in DB
           const lockExpiresAt = new Date(Date.now() + config.BOOKING_TTL_SECONDS * 1000);
@@ -342,6 +375,7 @@ const createBooking = async (userId, scheduleId, seatIds, passengers, idempotenc
                },
           };
 
+          //now we neeed to create an entry of this in idempoencyRecord table so that age se is event ke lie req aye to jo already present result hai vhi return hojaye rather than creaing new entry in inventory service
           await completeIdempotency(idempotencyEventKey, response);
 
           return response;
@@ -370,6 +404,7 @@ const createBooking = async (userId, scheduleId, seatIds, passengers, idempotenc
           }
 
           // Release Redis locks (segment-aware). No-op when we never acquired them.
+          //now we will release redis locks from locked seats
           await releaseSeatLocks(scheduleId, sortedSeatIds, lockValue, fromSeq, toSeq);
 
           // Free the key so the user can legitimately retry with the same idempotencyKey.

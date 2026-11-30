@@ -1,14 +1,16 @@
 const asyncHandler = require('../utils/asyncHandler');
 const { BadRequestError } = require('../utils/error');
 const paymentService = require('../services/payment.service');
-
+//IS CONTROLLER ME VHI SAARE FUNCTION DEFINED HAI JINKO HMMNE PaymentClient.js se call KARA THA
 exports.createPaymentOrder = asyncHandler(async (req, res) => {
      const { bookingId, amount, userId, idempotencyKey } = req.body;
 
+     //incase booking service se data shi se recieve nhi hua hai to throw error
      if (!bookingId || !amount || !userId || !idempotencyKey) {
           throw new BadRequestError('bookingId, amount, userId, and idempotencyKey are required');
      }
 
+     //data shi se revieve hu hai to call business logic present in Paymentservices file
      const result = await paymentService.createPaymentOrder(bookingId, amount, userId, idempotencyKey);
 
      res.status(201).json({ success: true, data: result });

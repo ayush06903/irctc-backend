@@ -17,8 +17,10 @@ function getGateway() {
      const provider = config.PAYMENT_GATEWAY;
 
      switch (provider) {
+          //agar provider razorpay hai o hmm razorpay ka ek instance create krenge
           case 'razorpay':
                gatewayInstance = new RazorpayGateway(
+                                 //this is the method that creates new instance of razorpay
                     config.RAZORPAY_KEY_ID,
                     config.RAZORPAY_KEY_SECRET,
                     config.RAZORPAY_WEBHOOK_SECRET

@@ -87,8 +87,10 @@ async function acquireSeatLocks(scheduleId, seatIds, bookingId, ttlSeconds, from
      try {
           //we are locking all these keys using lua script.. in keys ko lock krne ka mtlb hai seats ko lock krna
           const result = await redis.eval(ACQUIRE_SCRIPT, keys.length, ...keys, lockValue, ttlSeconds);
+                                         //ye jo AQUIRE_SCRIPT we are passing here which is presen upsidde in this file is responsible for applying lock on each seat one by one
+                                         //to we have passed this script inside redis.eval to redis server is script ko evaluate krega aur phr hme result provide krega(1/anything else)
 
-          if (result === 1) {        //agarr result me 1 mila to lock successfully apply ho gya hai
+          if (result === 1) {        //agarr result me 1 mila to lock saari seats pr successfully apply ho gya hai
                logger.info(`Distributed locks acquired for booking ${bookingId}`, {
                     scheduleId,
                     seatCount: seatIds.length,
@@ -128,10 +130,12 @@ async function acquireSeatLocks(scheduleId, seatIds, bookingId, ttlSeconds, from
 async function releaseSeatLocks(scheduleId, seatIds, lockValue, fromSeq, toSeq) {
      if (!lockValue) return;
 
+     //har seat ke li ek unique key create kri like we did when we aquired locck on seats
      const keys = buildLockKeys(scheduleId, seatIds, fromSeq, toSeq);
 
      try {
           const released = await redis.eval(RELEASE_SCRIPT, keys.length, ...keys, lockValue);
+                                           //ye lua script execue kri/evaluate kri on redis server(redis.eval) jisse seats pr lage locks release ho jaynge
           logger.info(`Released ${released} distributed lock(s)`, { scheduleId });
      } catch (error) {
           // Non-critical: locks will expire via TTL

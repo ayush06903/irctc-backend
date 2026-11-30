@@ -16,7 +16,8 @@ export default function PaymentButton({ passengers, scheduleId, seatIds, disable
   const navigate = useNavigate();
   const showToast = useToast();
 
-  const handlePay = async () => {
+  //neeche Confirm and pay wale button me click krte hi ye handleclick call hoga
+  const handlePay = async () => { 
     setLoading(true);
     try {
       const idempotencyKey = crypto.randomUUID();
@@ -31,12 +32,14 @@ export default function PaymentButton({ passengers, scheduleId, seatIds, disable
       const booking = res.data || res;
       const paymentOrder = booking.paymentOrder;
 
+      //agar res me paymentOrder ya gaewayOrderId hai iska mtlb hai payment order create hogya hai
       if (!paymentOrder?.gatewayOrderId) {
         showToast('Booking created but payment order missing', 'warning');
         navigate(`/bookings/${booking.bookingId}`);
         return;
       }
 
+      //razor pay sdk load hoga nad phir razorpay modale open hoga
       await loadRazorpayScript();
 
       openRazorpayCheckout({
@@ -46,9 +49,14 @@ export default function PaymentButton({ passengers, scheduleId, seatIds, disable
         currency: paymentOrder.currency || 'INR',
         bookingDescription: `Booking ${booking.bookingId}`,
         user,
+        //ye onSuccess hai FRONEND CALLBACK
         onSuccess: async (response) => {
           try {
+                         //jaisa hmne phle bhi dekha ki frontend backend pr req bhejta hai fo verification of weather the payment ka status was success or not
+                         //yha hmne backend ka method call kra ---> ye method backend pr payment verify kregi aur payment ko capture kregi(jiske andar hmm razorpay signature match krenge)
             await bookingApi.verifyPayment(booking.bookingId, {
+                            //ye bookingApi ke andar ka verifyPayment hmne call kara ye ek http req bhejta hai booking service ko and then booking service phr se ek http call kri hai to payment service aur ye http req call krti hai payment services ke payment.controller.js ke andar ke verifyAndCapture method ko call krti hai
+                            //so finally payment ko verify hmare payment.controller.js ke verifyAndCapture.js krta hai
               razorpayPaymentId: response.razorpay_payment_id,
               razorpaySignature: response.razorpay_signature,
             });
@@ -82,5 +90,6 @@ export default function PaymentButton({ passengers, scheduleId, seatIds, disable
     <Button onClick={handlePay} loading={loading} disabled={disabled} className="w-full text-base py-3">
       Confirm & Pay
     </Button>
+    //jaise hi user is Confirm and Pay button pr click krega vaise hi booking feature chalyu hoga
   );
 }

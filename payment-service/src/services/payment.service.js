@@ -34,6 +34,7 @@ const withIdempotency = async (key, fn) => {
      const existing = await prisma.idempotencyRecord.findUnique({ where: { eventKey: key } });
      if (existing) {
           logger.info(`Idempotent request detected: ${key}`);
+          //agar idempotecy req hai to purana hi response phr se return krdo
           return existing.response;
      }
 
@@ -48,6 +49,7 @@ const withIdempotency = async (key, fn) => {
 
 // ─── Create Payment Order ────────────────────────────────────────────────────
 
+//business logic of creating payment order that we called from payment.contoller.js
 const createPaymentOrder = async (bookingId, amount, userId, idempotencyKey) => {
      if (!bookingId || !amount || !userId || !idempotencyKey) {
           throw new BadRequestError('bookingId, amount, userId, and idempotencyKey are required');
@@ -57,16 +59,23 @@ const createPaymentOrder = async (bookingId, amount, userId, idempotencyKey) => 
           throw new BadRequestError('Amount must be greater than 0');
      }
 
+     //ab main kaam hai to create order in payment gateway
+     //since hme idempotency maintain rakhni hai so that ek hi payment multiple times process naa hojaye so for that we have this withIdempotency method jo check krega ki khi ye multiple identical req ka case to nhi hai
      return withIdempotency(`payment-order:${idempotencyKey}`, async () => {
-          const gateway = getGateway();
+          //ab next kaam hai payment gateway me orrder create krna
+
+          //but as we know ki multiple payment gateway ho skte hai so order create krne se phle user needs to select one payment gateway out of all the choices
+          const gateway = getGateway();             //ye gateway method hmare payment gateway ka ek instance provide krega
 
           // Create order with gateway
+                                    //ye jo gateway hai ye vhi hai jiska hmne upr gateway() function ka use krkr payment gateway(razorpay) ka instance create kara tha
           const gatewayResult = await gateway.createOrder(amount, 'INR', bookingId, {
+                                             //ye createOrder is defined inside razorpay.gateway.js
                bookingId,
                userId,
-          });
+          }); //yha tak razorpay gateway me is order ki entry create hogyi hai
 
-          // Create payment order record
+          //ab next kaam hai paymentOrder table(payment service ke db ki table hai) me entry create krna
           const paymentOrder = await prisma.paymentOrder.create({
                data: {
                     bookingId,
@@ -80,7 +89,7 @@ const createPaymentOrder = async (bookingId, amount, userId, idempotencyKey) => 
                },
           });
 
-          // Audit log
+          //ek aur table me entry krenge jisse hmm payments ko track/debug krenge
           await prisma.paymentAuditLog.create({
                data: {
                     paymentOrderId: paymentOrder.id,
@@ -95,7 +104,18 @@ const createPaymentOrder = async (bookingId, amount, userId, idempotencyKey) => 
                gatewayOrderId: gatewayResult.gatewayOrderId,
           });
 
-          return {
+          return {             //ye jo returned data hai ye frontend me jayega aur ye flow jaise hmmne discuss kara hua hai vhi hoga
+                                        //frontend check krega ki paymentOrderId ya gatewayOrderId recieve hui hai ya nhi
+                                        //agar recieve hui hai to vo razorpay sdk ko load krega aur checkout modale ko open krega
+                                        //checkout modale me user confirm and pay pr click krega
+                                        //phr razorpay payment ko process krega
+                                        //card details ko check krega
+                                        //agar details sahi hai to payment ko successful bol dega
+                                        //aur agar deails gala hai to unsuccess bol dega
+
+                                        //AUR AGAR RAZORPAY HMARI PAYMENT KO SUCCESS BOLEGA TO 2 PATH ME NOTIFICATION JAYENGE
+                                                                          //1->CLIENTSIDE VERIFICATION/FRONTEND CALLBACK
+                                                                          //2->ASYNCHRONOUS WEBHOOK
                paymentOrderId: paymentOrder.id,
                gatewayOrderId: gatewayResult.gatewayOrderId,
                amount: paymentOrder.amount,
@@ -310,7 +330,9 @@ const verifyAndCapturePayment = async (paymentOrderId, gatewayPaymentId, gateway
           throw new NotFoundError('Payment order not found');
      }
 
-     // Idempotent
+     // agar payment status CAPTURED hai to iska mtlb hai ki current req Idempotent req hai
+     //as we knnow ki hmne payment verify krne ke lie 2 cheeze kri thi 1-->frontend verification aur 2->webhook
+                       //agar clientside verification se phle webhook ne verification complete krkr payment order ka status CAPTURED krdia 
      if (paymentOrder.status === 'CAPTURED') {
           return {
                paymentOrderId: paymentOrder.id,
@@ -320,11 +342,12 @@ const verifyAndCapturePayment = async (paymentOrderId, gatewayPaymentId, gateway
           };
      }
 
+     //payment order create hi nhi hua to verify kya krenge
      if (paymentOrder.status !== 'CREATED') {
           throw new ConflictError(`Payment order is in ${paymentOrder.status} status`);
      }
 
-     const gateway = getGateway();
+     const gateway = getGateway();          //isse hme payment gateway ka instance mil gaya
 
      // Verify signature
      const isValid = gateway.verifyPaymentSignature(
@@ -338,6 +361,7 @@ const verifyAndCapturePayment = async (paymentOrderId, gatewayPaymentId, gateway
           data: {
                paymentOrderId: paymentOrder.id,
                action: isValid ? 'SIGNATURE_VERIFIED' : 'SIGNATURE_VERIFICATION_FAILED',
+                       //agr upr isValid me true mila to status 'SIGNATURE_VERIFIED' else if false mila to satus 'SIGNATURE_VERIFICATION_FAILED' hoga
                metadata: { gatewayPaymentId, isValid },
           },
      });

@@ -15,6 +15,10 @@ enum SeatStatus {
 
 // is table me we store data about all the schedule that are stored in inventory
 model ScheduleInventory {                 // each row represent a schedule
+
+          //ye scheduleInventory table ka main usecase-->jb we have search bar and we put from and to destination and put and then click seatch.. then after clicking search hme vo saari trains mil jaati hain jo us perticular date me from sation se to station tak travel kr rhi hai aur phir vhi pr hme available seats dikhani hoti hai to wha pr we fetch data of available seats from scheduleInventory coz hme rough data chahiye... aisa nhi hai ki hme user ko bilk 100% accurate daa dikhana hai hme bas rough idea dena hai user ko about seat availability
+          //For aggregate summery we need to read a single row of scheduleInventory and to checck availablity of seats of perticular schedule we need to read each row of seatInventory(slow operation)
+          //aisa hmm kr rhe hai coz hme apne search feature ko fast banana hai coz seaInventory me available/locked/booked ka count nikalne ke lie hme saari seat ki row ko read krna padta hai which is slow
   id            String   @id @default(uuid())
   scheduleId    String   @unique
   trainId       String
@@ -43,6 +47,7 @@ model SeatInventory {       //in seatInventory hmm train me present har seat ke 
                             //is seat inventory table me hmm ROW LEVEL USE KRENGE USE KRENGE FOR BOOKING
 
           //For aggregate summery we need to read a single row of scheduleInventory and to checck availablity of seats of perticular schedule we need to read each row of seatInventory(slow operation)
+          //so for aggregate summery we use scheduleInventory and for sourse of truth we use SeatInventory table
   id                  String     @id @default(uuid())
   scheduleInventoryId String
   scheduleId          String
@@ -113,7 +118,8 @@ model SeatSegmentLock {             //ye table hmari segment booking ko enable k
   @@map("seat_segment_locks")
 }
 
-model IdempotencyRecord {
+model IdempotencyRecord {          
+                         //ek doubt tha ki bookin service aur inventory service dono hi ek idempotencyRecord table consist krte hain but we got to know ki bookin service me idempotencyRecord table ka significance hai ki dulicate payments na ho kisi ek perticular booking ke lie but yha pr inventory service ke idempotencyRecord ka usecase hai ki agar admin service koi event publish kre kafka me and incase kafka us ek event ko 2 baar deliver krde to our inventory service then us ek event ki 2 entry naa ho jaye inventory service me or if booking service se event aye ki seat availability reduce krdo by 2 to agar ye even 2 baar sunscribe krlia inventtory service ne to dikkat ho jayegi
   id          String   @id @default(uuid())
   eventKey    String   @unique
   // Stored result of the original call, replayed verbatim when booking-service

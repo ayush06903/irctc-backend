@@ -13,6 +13,7 @@ export const bookingApi = {
 
   getById: (id) => client.get(`/bookings/bookings/${id}`).then((r) => r.data),
 
+  //TO ye verifyPayment ek http req send kr rha hai in our booking service-->to booking service me ye method services-->paymentClient.js ke andar verifyPayment ka implementation likha hai
   verifyPayment: (id, data) => client.post(`/bookings/bookings/${id}/verify-payment`, data).then((r) => r.data),
 
   cancel: (id) => client.post(`/bookings/bookings/${id}/cancel`).then((r) => r.data),

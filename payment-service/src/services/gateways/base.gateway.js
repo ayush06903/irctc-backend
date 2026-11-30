@@ -3,6 +3,11 @@
  * All gateway implementations must extend this and implement every method.
  * This enables the adapter pattern — swap gateways without touching business logic.
  */
+
+//IS BASEGATEWAY ME VO SAARE FUNCTIONS DECLARED HAI JINKA HMARE PAYMENT SERVICE KO NEED PAD SKTI HAI TO COMPLETE THE PAYMENT
+//TO AGAR MULTIPLE PAYMENT SERVICE PRESENT HAI TO(RAZORPAY/STRIPE ETC) TO VO IS ABSTACT CLASS KO INHERIT KR SKTE HAI HAI AND USE ALL THE METHODS DECLARED HERE
+              //abhi to we have used only on payment gateway which is razorpay(same folder me dekho we have razopay.gateway.js if we want to integrate stripe gateway as well we will create another file named stripe.gateway.js which will consist of code setting up stripe's payment gateway)
+              //this BaseGateway is an abstract class which means yha pr bs methods defined hongi and then muultiple gateways can use and define these methods(as per each gateway's need coz har payment gaeway ka apna request format,response format hota hai) by inheriting this BaseGateway abstract class
 class BaseGateway {
      constructor(providerName) {
           if (new.target === BaseGateway) {
